@@ -70,7 +70,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
         return;
       }
 
-      // ── Duplicate ──────────────────────────────────────────────────────
       if (imported.wasDuplicate) {
         setState(() => _importing = false);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -81,7 +80,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
         return;
       }
 
-      // ── Save to DB ─────────────────────────────────────────────────────
       final book = Book(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
         title: imported.title,
@@ -120,13 +118,68 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   void _openBook(Book book) {
-  Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (_) => ReaderScreen(book: book),
-    ),
-  );
-}
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ReaderScreen(book: book)),
+    );
+  }
+
+  Future<void> _confirmAndDelete(Book book) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove book?'),
+        content: Text(
+          '"${book.title}" will be removed from your library and deleted from this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red[700],
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    // Delete EPUB file
+    try {
+      final epubFile = File(book.filePath);
+      if (await epubFile.exists()) await epubFile.delete();
+    } catch (e) {
+      debugPrint('NARRATIQ: could not delete epub file: $e');
+    }
+
+    // Delete cover file
+    try {
+      if (book.coverPath != null) {
+        final coverFile = File(book.coverPath!);
+        if (await coverFile.exists()) await coverFile.delete();
+      }
+    } catch (e) {
+      debugPrint('NARRATIQ: could not delete cover file: $e');
+    }
+
+    // Delete from DB
+    await StorageService.deleteBook(book.id);
+
+    // Refresh list
+    final books = await StorageService.getAllBooks();
+    if (!mounted) return;
+    setState(() => _books = books);
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('"${book.title}" removed from library.')),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -139,9 +192,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ? const Center(child: CircularProgressIndicator())
           : _books.isEmpty
               ? _EmptyState(onAdd: _pickAndImport)
-              : _BookGrid(books: _books, onTap: _openBook),
+              : _BookGrid(
+                  books: _books,
+                  onTap: _openBook,
+                  onDelete: _confirmAndDelete,
+                ),
       floatingActionButton: _books.isEmpty
-          ? null // empty state has its own button
+          ? null
           : FloatingActionButton(
               onPressed: _importing ? null : _pickAndImport,
               tooltip: 'Import EPUB',
@@ -174,8 +231,7 @@ class _EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.library_books_outlined,
-                size: 80, color: Colors.grey[300]),
+            Icon(Icons.library_books_outlined, size: 80, color: Colors.grey[300]),
             const SizedBox(height: 20),
             Text(
               'Your library is empty',
@@ -210,8 +266,13 @@ class _EmptyState extends StatelessWidget {
 class _BookGrid extends StatelessWidget {
   final List<Book> books;
   final void Function(Book) onTap;
+  final void Function(Book) onDelete;
 
-  const _BookGrid({required this.books, required this.onTap});
+  const _BookGrid({
+    required this.books,
+    required this.onTap,
+    required this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -228,6 +289,7 @@ class _BookGrid extends StatelessWidget {
         return _BookCard(
           book: books[index],
           onTap: () => onTap(books[index]),
+          onDelete: () => onDelete(books[index]),
         );
       },
     );
@@ -239,8 +301,13 @@ class _BookGrid extends StatelessWidget {
 class _BookCard extends StatelessWidget {
   final Book book;
   final VoidCallback onTap;
+  final VoidCallback onDelete;
 
-  const _BookCard({required this.book, required this.onTap});
+  const _BookCard({
+    required this.book,
+    required this.onTap,
+    required this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -249,15 +316,51 @@ class _BookCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Cover — takes up most of the card height
+          // Cover with three-dot menu overlay
           Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: _CoverImage(coverPath: book.coverPath),
+            child: Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: _CoverImage(coverPath: book.coverPath),
+                ),
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  child: PopupMenuButton<String>(
+                    onSelected: (value) {
+                      if (value == 'delete') onDelete();
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: Row(
+                          children: [
+                            Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                            SizedBox(width: 8),
+                            Text('Remove book', style: TextStyle(color: Colors.red)),
+                          ],
+                        ),
+                      ),
+                    ],
+                    child: Container(
+                      margin: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.45),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Icon(
+                        Icons.more_vert,
+                        color: Colors.white,
+                        size: 18,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 6),
-          // Title — max 2 lines, ellipsis
           Text(
             book.title,
             maxLines: 2,
@@ -268,7 +371,6 @@ class _BookCard extends StatelessWidget {
                 ),
           ),
           const SizedBox(height: 2),
-          // Author — max 1 line, ellipsis
           Text(
             book.author,
             maxLines: 1,
@@ -308,7 +410,6 @@ class _CoverPlaceholder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Warm parchment tone — looks intentional, not broken
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
@@ -318,15 +419,11 @@ class _CoverPlaceholder extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.menu_book_outlined,
-              size: 40, color: Colors.brown[200]),
+          Icon(Icons.menu_book_outlined, size: 40, color: Colors.brown[200]),
           const SizedBox(height: 8),
           Text(
             'No cover',
-            style: TextStyle(
-              fontSize: 11,
-              color: Colors.brown[200],
-            ),
+            style: TextStyle(fontSize: 11, color: Colors.brown[200]),
           ),
         ],
       ),
